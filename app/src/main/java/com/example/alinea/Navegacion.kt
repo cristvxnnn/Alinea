@@ -16,6 +16,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -35,6 +37,7 @@ import com.example.alinea.core.diaLocal
 import com.example.alinea.data.AppDatabase
 import com.example.alinea.data.CatalogoRetos
 import com.example.alinea.data.ProgresoRepositorio
+import com.example.alinea.data.RutinasRepositorio
 import android.util.Log
 import com.example.alinea.data.ProgresoAlcance
 import kotlinx.coroutines.launch
@@ -63,6 +66,8 @@ fun AppNavegacion() {
     val catalogo = remember { runCatching { CatalogoRetos.cargar(contexto) } }
     val nombres = remember { catalogo.getOrDefault(emptyList()).associate { it.id to it.nombre } }
     val repo = remember { ProgresoRepositorio(AppDatabase.obtener(contexto).progresoDao()) }
+    val rutinasRepo = remember { RutinasRepositorio(AppDatabase.obtener(contexto).rutinasDao()) }
+    var rutinaEnEjecucion by remember { mutableStateOf(false) }
     val resultados by remember { repo.observarResultados() }.collectAsState(initial = emptyList())
     val metas = remember { MetasDiarias() }
     val resumen = remember(resultados) { calcularProgreso(resultados, diaDeHoy(), metas) }
@@ -83,7 +88,7 @@ fun AppNavegacion() {
             // Cada pantalla gestiona sus propios márgenes del sistema
             contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
             bottomBar = {
-                if (rutaActual in RUTAS_CON_BARRA) {
+                if (rutaActual in RUTAS_CON_BARRA && !rutinaEnEjecucion) {
                     NavigationBar {
                         DESTINOS.forEach { d ->
                             NavigationBarItem(
@@ -120,7 +125,15 @@ fun AppNavegacion() {
                         onElegir = { id -> nav.navigate("preparacion/$id") },
                     )
                 }
-                composable("rutinas") { PantallaProximamente("Rutinas") }
+                composable("rutinas") {
+                    RutinasRoute(
+                        repositorio = rutinasRepo,
+                        retos = catalogo.getOrDefault(emptyList()),
+                        onEjecucionChanged = { rutinaEnEjecucion = it },
+                        resumenHoy = resumen,
+                        metas = metas,
+                    )
+                }
                 composable("progreso") { PantallaProgreso(resultados, nombres, diaDeHoy()) }
                 composable("ajustes") {
                     PantallaAjustes(onBorrarHistorial = {

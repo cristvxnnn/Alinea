@@ -108,6 +108,17 @@ private val LLENAR_PANTALLA = false
 
 private enum class Fase { CALIBRANDO, RETO }
 
+data class ControlesRutinaCamara(
+    val pausada: Boolean,
+    val registroSesion: RegistroSesion,
+    val onPausar: () -> Unit,
+    val onContinuar: () -> Unit,
+    val onFinalizar: (Double) -> Unit,
+    val onEjercicioCompletado: () -> Unit,
+    val onSaltar: () -> Unit,
+    val onDescansar: ((Int) -> Unit)?,
+)
+
 private fun colorPostura(p: Postura) = when (p) {
     Postura.APROBADO -> VERDE
     Postura.CORRIGIENDO -> AMARILLO
@@ -122,7 +133,13 @@ private fun Modifier.cristal(forma: Shape = RoundedCornerShape(28.dp)): Modifier
     .border(1.dp, Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x1AFFFFFF))), forma)
 
 @Composable
-fun PantallaCamara(reto: Reto?, onVolver: () -> Unit, resumenHoy: ResumenProgreso, metas: MetasDiarias) {    val context = LocalContext.current
+fun PantallaCamara(
+    reto: Reto?,
+    onVolver: () -> Unit,
+    resumenHoy: ResumenProgreso,
+    metas: MetasDiarias,
+    controlRutina: ControlesRutinaCamara? = null,
+) {    val context = LocalContext.current
     var tienePermiso by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -138,7 +155,7 @@ fun PantallaCamara(reto: Reto?, onVolver: () -> Unit, resumenHoy: ResumenProgres
     }
 
     if (tienePermiso) {
-        VistaCamara(reto, onVolver, resumenHoy, metas)    } else {
+        VistaCamara(reto, onVolver, resumenHoy, metas, controlRutina)    } else {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.Center,
@@ -174,7 +191,13 @@ private fun MensajeError(texto: String) {
 }
 
 @Composable
-private fun VistaCamara(reto: Reto?, onVolver: () -> Unit, resumenHoy: ResumenProgreso, metas: MetasDiarias) {    val contexto = LocalContext.current
+private fun VistaCamara(
+    reto: Reto?,
+    onVolver: () -> Unit,
+    resumenHoy: ResumenProgreso,
+    metas: MetasDiarias,
+    controlRutina: ControlesRutinaCamara?,
+) {    val contexto = LocalContext.current
     val detectorCargado = remember(reto) {
         if (reto != null) runCatching { DetectorPose(contexto) } else null
     }
@@ -184,7 +207,7 @@ private fun VistaCamara(reto: Reto?, onVolver: () -> Unit, resumenHoy: ResumenPr
         reto == null -> MensajeError("No se encontró el ejercicio.")
         detector == null ->
             MensajeError("No se pudo iniciar el detector de pose: ${detectorCargado?.exceptionOrNull()?.message}")
-        else -> SesionReto(reto, detector, onVolver, resumenHoy, metas)    }
+        else -> SesionReto(reto, detector, onVolver, resumenHoy, metas, controlRutina)    }
 }
 
 @Composable
@@ -194,6 +217,7 @@ private fun SesionReto(
     onVolver: () -> Unit,
     resumenHoy: ResumenProgreso,
     metas: MetasDiarias,
+    controlRutina: ControlesRutinaCamara?,
 ) {    val contexto = LocalContext.current
     val actividad = contexto as ComponentActivity
     val ejecutor = remember { Executors.newSingleThreadExecutor() }
@@ -201,12 +225,13 @@ private fun SesionReto(
     val calibrador = remember { Calibrador() }
     val sonidos = remember { Sonidos() }
     val voz = remember { Voz(contexto) }
-    val registro = remember {
+    val registroLocal = remember {
         RegistroSesion(
             ProgresoRepositorio(AppDatabase.obtener(contexto).progresoDao()),
             ProgresoAlcance.alcance,
         )
     }
+    val registro = controlRutina?.registroSesion ?: registroLocal
     val intento = remember { SeguimientoIntento() }
     val camara = remember { arrayOfNulls<ProcessCameraProvider>(1) }
     val pose by detector.pose.collectAsState()
@@ -234,6 +259,7 @@ private fun SesionReto(
     // Medición temporal de FPS (RNF-02)
     val medida = remember { LongArray(2) }   // [0] inicio de ventana (ms), [1] cuadros
     var fps by remember { mutableStateOf(0) }
+    var segundosDesdeInicio by remember(reto.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(vozActiva) {
         voz.activada = vozActiva
@@ -241,13 +267,24 @@ private fun SesionReto(
     }
 
     // La guía pausa el intento: el tiempo con la guía abierta no cuenta como tiempo sostenido
-    LaunchedEffect(guiaAbierta) {
+    LaunchedEffect(guiaAbierta, controlRutina?.pausada) {
         val ahora = SystemClock.elapsedRealtime() / 1000.0
-        if (guiaAbierta) {
+        if (guiaAbierta || controlRutina?.pausada == true) {
+            if (fase == Fase.CALIBRANDO) {
+                calibrador.reiniciar()
+                progresoCalibracion = 0f
+            }
             evaluador.pausar(ahora)
             voz.callar()
         } else {
             evaluador.reanudar(ahora)
+        }
+    }
+
+    LaunchedEffect(reto.id, controlRutina?.pausada, guiaAbierta, exitoLogrado) {
+        while (controlRutina?.pausada != true && !guiaAbierta && !exitoLogrado) {
+            kotlinx.coroutines.delay(1_000)
+            if (controlRutina?.pausada != true && !guiaAbierta && !exitoLogrado) segundosDesdeInicio++
         }
     }
 
@@ -264,7 +301,7 @@ private fun SesionReto(
         }
 
         // Con la guía abierta no se evalúa, no se guarda nada y no se habla
-        if (guiaAbierta) return@LaunchedEffect
+        if (guiaAbierta || controlRutina?.pausada == true) return@LaunchedEffect
 
         val p = pose
         if (fase == Fase.CALIBRANDO) {
@@ -325,10 +362,12 @@ private fun SesionReto(
 
     DisposableEffect(Unit) {
         onDispose {
-            intento.segundosInterrumpidos()?.let { seg ->
-                registro.registrar(reto.id, reto.tiempoObjetivo, seg, EstadoEjercicio.INTERRUMPIDO)
+            if (controlRutina == null) {
+                intento.segundosInterrumpidos()?.let { seg ->
+                    registro.registrar(reto.id, reto.tiempoObjetivo, seg, EstadoEjercicio.INTERRUMPIDO)
+                }
+                registro.cerrar(completada = intento.hayExito)
             }
-            registro.cerrar(completada = intento.hayExito)
             camara[0]?.unbindAll()   // apaga la cámara al salir de esta pantalla
             ejecutor.shutdown()
             detector.cerrar()
@@ -448,10 +487,26 @@ private fun SesionReto(
                 etiqueta = if (fase == Fase.CALIBRANDO) "CALIBRACIÓN" else "SESIÓN ACTIVA",
                 titulo = reto.nombre,
                 colorEtiqueta = if (fase == Fase.CALIBRANDO) CIAN else colorEsqueleto,
-                onSalir = onVolver,
+                onSalir = { if (controlRutina == null) onVolver() else controlRutina.onFinalizar(sostenidos.toDouble()) },
                 vozActiva = vozActiva,
                 onVoz = { vozActiva = !vozActiva },
             )
+            if (controlRutina != null && !mostrarExito) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (controlRutina.pausada) {
+                        Button(onClick = controlRutina.onContinuar) { Text("Continuar") }
+                    } else {
+                        Button(onClick = controlRutina.onPausar) { Text("Pausar") }
+                    }
+                    if (!controlRutina.pausada && segundosDesdeInicio >= 15) {
+                        Button(onClick = controlRutina.onSaltar) { Text("Saltar") }
+                    }
+                    Button(onClick = { controlRutina.onFinalizar(sostenidos.toDouble()) }) { Text("Finalizar") }
+                }
+            }
             when {
                 fase == Fase.CALIBRANDO -> PanelCalibracion(
                     estado = calibracion,
@@ -493,7 +548,12 @@ private fun SesionReto(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (fase == Fase.RETO) PildoraEstado(reto, resultado)
-            BarraInferior(modoTecnico = modoTecnico, onTecnico = { modoTecnico = !modoTecnico }, fps = fps)
+            BarraInferior(
+                modoTecnico = modoTecnico,
+                onTecnico = { modoTecnico = !modoTecnico },
+                fps = fps,
+                mostrarTecnico = controlRutina == null,
+            )
         }
 
         if (mostrarExito) {
@@ -503,13 +563,29 @@ private fun SesionReto(
                 hoy = resumenHoy,
                 metas = metas,
                 onRepetir = repetir,
-                onVolver = onVolver,
+                onVolver = controlRutina?.onEjercicioCompletado ?: onVolver,
+                textoVolver = if (controlRutina == null) "Volver a la lista" else "Siguiente ejercicio",
+                mostrarRepetir = controlRutina == null,
+                onDescansar = controlRutina?.onDescansar,
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
         if (guiaAbierta) {
             GuiaExpandida(reto = reto, onCerrar = { guiaAbierta = false })
+        }
+
+        if (controlRutina?.pausada == true) {
+            Column(
+                Modifier.align(Alignment.Center).cristal().padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("Rutina en pausa", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("La cámara permanece activa y el tiempo está detenido.", color = TEXTO_SUAVE)
+                Button(onClick = controlRutina.onContinuar) { Text("Continuar") }
+                Button(onClick = { controlRutina.onFinalizar(sostenidos.toDouble()) }) { Text("Finalizar rutina") }
+            }
         }
 
         errorCamara?.let { mensaje ->
@@ -775,7 +851,12 @@ private fun PildoraEstado(reto: Reto, resultado: Resultado?, modifier: Modifier 
 }
 
 @Composable
-private fun BarraInferior(modoTecnico: Boolean, onTecnico: () -> Unit, fps: Int) {
+private fun BarraInferior(
+    modoTecnico: Boolean,
+    onTecnico: () -> Unit,
+    fps: Int,
+    mostrarTecnico: Boolean = true,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -786,7 +867,7 @@ private fun BarraInferior(modoTecnico: Boolean, onTecnico: () -> Unit, fps: Int)
             if (modoTecnico) {
                 Text("$fps FPS", color = TEXTO_SUAVE, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            BotonCristal("Técnico", onTecnico, activo = modoTecnico)
+            if (mostrarTecnico) BotonCristal("Técnico", onTecnico, activo = modoTecnico)
         }
     }
 }

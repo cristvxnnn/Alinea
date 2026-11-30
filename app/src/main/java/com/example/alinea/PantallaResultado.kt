@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -58,8 +59,12 @@ fun PantallaResultado(
     onRepetir: () -> Unit,
     onVolver: () -> Unit,
     modifier: Modifier = Modifier,
+    textoVolver: String = "Volver a la lista",
+    mostrarRepetir: Boolean = true,
+    onDescansar: ((Int) -> Unit)? = null,
 ) {
     var desgloseAbierto by remember { mutableStateOf(false) }
+    var elegirDescanso by remember { mutableStateOf(false) }
     val segundos = reto.tiempoObjetivo.toInt()
 
     Box(
@@ -129,16 +134,42 @@ fun PantallaResultado(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
-            Button(
-                onClick = onRepetir,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Text("Repetir ejercicio", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (onDescansar != null) {
+                TextButton(onClick = { elegirDescanso = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Tomar un descanso")
+                }
+            }
+            if (mostrarRepetir) {
+                Button(
+                    onClick = onRepetir,
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    shape = RoundedCornerShape(28.dp),
+                ) {
+                    Text("Repetir ejercicio", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
             }
             TextButton(onClick = onVolver, modifier = Modifier.fillMaxWidth()) {
-                Text("Volver a la lista", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(textoVolver, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
+        }
+
+        if (elegirDescanso) {
+            AlertDialog(
+                onDismissRequest = { elegirDescanso = false },
+                title = { Text("¿Cuánto quieres descansar?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(30 to "30 segundos", 60 to "1 minuto", 120 to "2 minutos").forEach { (segundos, etiqueta) ->
+                            Button(
+                                onClick = { elegirDescanso = false; onDescansar?.invoke(segundos) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(etiqueta) }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = { elegirDescanso = false }) { Text("Ahora no") } },
+            )
         }
     }
 }
